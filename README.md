@@ -1,4 +1,4 @@
-# M68HE RGB Sync (Unofficial)
+# M68HE Pulse (Unofficial)
 
 Unofficial open-source Python RGB controller for the **Furycube M68HE** magnetic switch keyboard (`VID 0x1CA6 / PID 0x6E01`). Provides real-time **Audio-Reactive Music Bar** and **Screen Sync** modes via USB HID (`MI_02`), with a dark GUI and global Windows hotkeys.
 
@@ -30,8 +30,8 @@ Unofficial open-source Python RGB controller for the **Furycube M68HE** magnetic
 ## Installation
 
 ```powershell
-git clone https://github.com/aeux7341-dev/m68he-rgb-sync.git
-cd m68he-rgb-sync
+git clone https://github.com/aeux7341-dev/m68he-pulse.git
+cd m68he-pulse
 pip install -r requirements.txt
 ```
 
