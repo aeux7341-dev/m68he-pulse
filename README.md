@@ -12,7 +12,7 @@ Unofficial open-source Python RGB controller for the **Furycube M68HE** magnetic
 
 ## Features
 
-- **Music Mode (Left-to-Right Bar):** Captures Windows system audio via WASAPI loopback (`PyAudioWPatch`) with zero virtual audio cables; includes adjustable sensitivity (`1–100`), custom color picker, and 7 pastel presets.
+- **Music Mode (Left-to-Right Bar):** Captures Windows system audio via WASAPI loopback (`PyAudioWPatch`) with zero virtual audio cables; supports switching between **Win Default** and **FxSound** audio sources, adjustable sensitivity (`1–100`), custom color picker, and 7 pastel presets.
 - **Screen Sync Mode:** Captures the primary display via `mss` (with GDI `CAPTUREBLT` disabled to prevent cursor flicker) and maps averaged colors with adjustable vibrance (`1.0–3.0`) to the `5x15` keyboard matrix at 45 FPS.
 - **Off / Clear Mode:** Sends the native `ff 00 ff 00` clear packet sequence cleanly across all active LED slots.
 - **Live 68-Key GUI Preview:** Dark UI inspired by the stock driver with real-time key preview, hide-to-background mode, and single-instance protection.
@@ -27,31 +27,33 @@ Unofficial open-source Python RGB controller for the **Furycube M68HE** magnetic
 - Python 3.10+ (tested on Python 3.13)
 - Close the official `driver.furycube.com` web driver tab before running so it does not conflict on HID `MI_02`.
 
-## Installation
+## Installation & Usage
+
+### Option 1: Standalone `.exe` (No Python Required)
+
+Download `m68he-pulse.exe` from the [Releases](https://github.com/aeux7341-dev/m68he-pulse/releases) page and double-click to run. Toggle **Start with Windows** in the sidebar to launch automatically on boot in background mode (`Ctrl + Alt + G` to show UI).
+
+### Option 2: Run from Source (Python 3.10+)
 
 ```powershell
 git clone https://github.com/aeux7341-dev/m68he-pulse.git
 cd m68he-pulse
-pip install -r requirements.txt
+run.bat
 ```
 
-## Usage
-
-Run with GUI visible:
+`run.bat` automatically installs dependencies from `requirements.txt` on the first run and starts the app in the background (`Ctrl + Alt + G` to open GUI). Or run directly with GUI visible:
 
 ```powershell
+pip install -r requirements.txt
 python music_rgb.py
 ```
 
-Run silently in the background (press `Ctrl + Alt + G` to open GUI):
+### Build `.exe` Yourself
 
 ```powershell
-run_background.bat
+pip install pyinstaller
+pyinstaller --onefile --windowed --name m68he-pulse --collect-all hidapi music_rgb.py
 ```
-
-### Optional: Auto-Start on Windows Login
-
-Create a shortcut to `run_background.bat` inside `shell:startup` (`Win + R` -> type `shell:startup` -> paste shortcut).
 
 ## License
 

@@ -1,10 +1,12 @@
 import ctypes
 import ctypes.wintypes as wt
+import os
 import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import colorchooser
+import winreg
 import hid
 import mss
 import mss.windows.gdi as _mss_gdi
@@ -70,6 +72,38 @@ _CLEAR_PAGES = [
 ]
 
 
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "FurycubeM68HERGB"
+
+
+def _startup_cmd() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --hidden'
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    exe = pyw if os.path.exists(pyw) else sys.executable
+    return f'"{exe}" "{os.path.abspath(__file__)}" --hidden'
+
+
+def is_startup_enabled() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as k:
+            winreg.QueryValueEx(k, RUN_NAME)
+            return True
+    except OSError:
+        return False
+
+
+def set_startup_enabled(enabled: bool):
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+        if enabled:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, _startup_cmd())
+        else:
+            try:
+                winreg.DeleteValue(k, RUN_NAME)
+            except FileNotFoundError:
+                pass
+
+
 def open_keyboard():
     devs = [d for d in hid.enumerate(VID, PID) if d["interface_number"] == INTERFACE]
     if not devs:
@@ -102,23 +136,45 @@ def send_clear(dev):
             time.sleep(0.004)
 
 
-def get_loopback_device(pa: pyaudio.PyAudio):
+def get_loopback_device(pa: pyaudio.PyAudio, source: str = "win"):
     wasapi = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
     default_out = pa.get_device_info_by_index(wasapi["defaultOutputDevice"])
-    if not default_out["isLoopbackDevice"]:
-        for dev in pa.get_loopback_device_info_generator():
-            if default_out["name"] in dev["name"]:
+    loopbacks = list(pa.get_loopback_device_info_generator())
+
+    if source == "fx":
+        for dev in loopbacks:
+            if "fxsound" in dev["name"].lower():
                 return dev
-    return default_out
+    else:
+        if "fxsound" not in default_out["name"].lower():
+            for dev in loopbacks:
+                if default_out["name"] in dev["name"]:
+                    return dev
+        for dev in loopbacks:
+            if "fxsound" not in dev["name"].lower():
+                return dev
+
+    for dev in loopbacks:
+        if default_out["name"] in dev["name"]:
+            return dev
+    return loopbacks[0] if loopbacks else default_out
 
 
 class AudioTap:
-    def __init__(self):
+    def __init__(self, source: str = "win"):
         self.pa = pyaudio.PyAudio()
-        spk = get_loopback_device(self.pa)
-        self.name = spk["name"]
+        self.source = source
+        self.name = ""
         self.rms = 0.0
         self.active = False
+        self.stream = None
+        self._open_stream(source)
+
+    def _open_stream(self, source: str):
+        spk = get_loopback_device(self.pa, source)
+        self.source = source
+        self.name = spk["name"]
+        self.rms = 0.0
         self.stream = self.pa.open(
             format=pyaudio.paInt16,
             channels=spk["maxInputChannels"],
@@ -130,6 +186,15 @@ class AudioTap:
         )
         self.stream.start_stream()
 
+    def switch(self, source: str):
+        if source == self.source:
+            return
+        if self.stream:
+            self.stream.stop_stream()
+            self.stream.close()
+            self.stream = None
+        self._open_stream(source)
+
     def _cb(self, in_data, frame_count, time_info, status):
         if self.active and in_data:
             samples = np.frombuffer(in_data, dtype=np.int16).astype(np.float32) / 32768.0
@@ -138,8 +203,9 @@ class AudioTap:
 
     def close(self):
         try:
-            self.stream.stop_stream()
-            self.stream.close()
+            if self.stream:
+                self.stream.stop_stream()
+                self.stream.close()
         finally:
             self.pa.terminate()
 
@@ -150,6 +216,7 @@ class RGBController:
         self.on_conn = on_conn
         self.on_frame = on_frame
         self.mode = "music"
+        self.audio_source = "win"
         self.sensitivity = 35.0
         self.vibrance = 1.9
         self.music_bgr = COLOR_PRESETS[0][1]
@@ -160,6 +227,10 @@ class RGBController:
 
     def set_mode(self, mode: str):
         self.mode = mode
+        self._wake.set()
+
+    def set_audio_source(self, source: str):
+        self.audio_source = source
         self._wake.set()
 
     def stop(self):
@@ -179,7 +250,7 @@ class RGBController:
                 dev = open_keyboard()
                 self.on_conn(True)
                 if audio is None:
-                    audio = AudioTap()
+                    audio = AudioTap(self.audio_source)
                 if sct is None:
                     sct = mss.MSS()
                 mon = sct.monitors[1]
@@ -190,14 +261,22 @@ class RGBController:
 
                 while not self._stop.is_set():
                     mode = self.mode
+                    src = self.audio_source
                     self._wake.clear()
+
+                    if src != audio.source:
+                        audio.switch(src)
+                        if mode == "music":
+                            tag = "FxSound" if src == "fx" else "Win"
+                            self.on_status(f"Music ({tag}): {audio.name}")
 
                     if mode != last_mode:
                         if last_mode == "off" and mode in ("music", "screen"):
                             dev.write([0x00, 0x05, 0x03] + [0] * 62)
                         audio.active = mode == "music"
                         if mode == "music":
-                            self.on_status(f"Music: {audio.name}")
+                            tag = "FxSound" if audio.source == "fx" else "Win"
+                            self.on_status(f"Music ({tag}): {audio.name}")
                         elif mode == "screen":
                             self.on_status("Screen Sync: Primary Display")
                         else:
@@ -359,6 +438,7 @@ class App(tk.Tk):
         self.minsize(860, 455)
 
         self.mode = "music"
+        self.audio_source = "win"
         self.last_active_mode = "music"
         self.color_idx = 0
         self.sens_var = tk.DoubleVar(value=35.0)
@@ -420,6 +500,15 @@ class App(tk.Tk):
             tk.Label(r, text=desc, bg=BG_PANEL, fg=TEXT_DIM, font=("Segoe UI", 8)).pack(side="right")
 
         tk.Frame(side, bg=BG_ROOT).pack(fill="both", expand=True)
+
+        self.startup_var = tk.BooleanVar(value=is_startup_enabled())
+        tk.Checkbutton(
+            side, text="Start with Windows", variable=self.startup_var,
+            command=lambda: set_startup_enabled(self.startup_var.get()),
+            bg=BG_ROOT, fg=TEXT_MAIN, selectcolor=BG_CARD,
+            activebackground=BG_ROOT, activeforeground=TEXT_MAIN,
+            font=("Segoe UI", 8), cursor="hand2", anchor="w",
+        ).pack(fill="x", pady=(0, 6))
 
         tk.Button(
             side, text="Hide to Background", bg=BG_CARD, fg=TEXT_MAIN,
@@ -510,7 +599,22 @@ class App(tk.Tk):
             btn.pack(fill="x", pady=(0, 6))
             self.mode_btns[m_key] = btn
 
-        tk.Label(c2, textvariable=self.status_var, bg=BG_PANEL, fg=TEXT_DIM, font=("Segoe UI", 8), wraplength=190, justify="left").pack(anchor="w", pady=(4, 0))
+        tk.Label(c2, text="Audio Source", bg=BG_PANEL, fg=TEXT_DIM, font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 3))
+        src_row = tk.Frame(c2, bg=BG_PANEL)
+        src_row.pack(fill="x", pady=(0, 6))
+        self.src_btns = {}
+        for s_key, s_lbl in (("win", "Win Default"), ("fx", "FxSound")):
+            b = tk.Button(
+                src_row, text=s_lbl, bg=BG_CARD, fg=TEXT_MAIN,
+                activebackground=BG_HOVER, activeforeground=TEXT_MAIN, relief="flat",
+                font=("Segoe UI", 8), pady=4, bd=0, cursor="hand2",
+                highlightthickness=1, highlightbackground=BORDER,
+                command=lambda s=s_key: self._set_audio_source(s),
+            )
+            b.pack(side="left", expand=True, fill="x", padx=(0, 3) if s_key == "win" else (3, 0))
+            self.src_btns[s_key] = b
+
+        tk.Label(c2, textvariable=self.status_var, bg=BG_PANEL, fg=TEXT_DIM, font=("Segoe UI", 8), wraplength=190, justify="left").pack(anchor="w", pady=(2, 0))
 
         tk.Frame(cols, bg=ACCENT, width=2).grid(row=0, column=3, sticky="ns", padx=14, pady=4)
 
@@ -592,6 +696,12 @@ class App(tk.Tk):
                 bg=ACCENT_SOFT if active else BG_CARD,
                 highlightbackground=ACCENT if active else BORDER,
             )
+        for s_key, btn in self.src_btns.items():
+            active = self.audio_source == s_key
+            btn.configure(
+                bg=ACCENT_SOFT if active else BG_CARD,
+                highlightbackground=ACCENT if active else BORDER,
+            )
         self.switch_cv.delete("all")
         on = self.mode != "off"
         self.switch_cv.create_oval(2, 2, 18, 18, fill=ACCENT if on else "#3a3a44", outline="")
@@ -629,6 +739,11 @@ class App(tk.Tk):
         self.mode = mode
         self._refresh_mode_ui()
         self.ctrl.set_mode(mode)
+
+    def _set_audio_source(self, source: str):
+        self.audio_source = source
+        self._refresh_mode_ui()
+        self.ctrl.set_audio_source(source)
 
     def _toggle_switch(self):
         self._set_mode("off" if self.mode != "off" else self.last_active_mode)
